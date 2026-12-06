@@ -1,0 +1,6 @@
+{
+  "name": "IconForge Studio — Генератор .ICO для папок Windows",
+  "description": "Веб-студія для пакетного ШІ-генерування до 10 іконок за раз, очищення фону та шумів і конвертації в мультирозмірні файли .ico для папок Windows.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
