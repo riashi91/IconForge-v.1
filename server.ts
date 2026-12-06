@@ -7,7 +7,7 @@ import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 
 const STYLE_PROMPTS: Record<string, string> = {
   windows11:
@@ -60,10 +60,62 @@ function formatApiError(err: unknown): { status: number; message: string } {
         "Некоректний запит або API-ключ (400). Перевірте налаштування ключа в Settings > Secrets.",
     };
   }
+  if (rawMessage.includes("503") || rawMessage.includes("UNAVAILABLE")) {
+    return {
+      status: 503,
+      message:
+        "Модель тимчасово перевантажена (503). Спробуйте повторити запит за кілька секунд.",
+    };
+  }
   return {
     status: 500,
     message: rawMessage || "Сталася невідома помилка сервера під час виклику ШІ.",
   };
+}
+
+async function generateContentWithFallback(
+  contents: unknown,
+  models: string[],
+  config?: Record<string, unknown>
+) {
+  const ai = getAiClient();
+  let lastError: unknown;
+
+  for (const model of models) {
+    try {
+      return await ai.models.generateContent({
+        model,
+        contents: contents as never,
+        ...(config ? { config: config as never } : {}),
+      });
+    } catch (err) {
+      lastError = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      const isTemporary =
+        msg.includes("503") ||
+        msg.includes("UNAVAILABLE") ||
+        msg.includes("429") ||
+        msg.includes("RESOURCE_EXHAUSTED");
+      if (!isTemporary) {
+        throw err;
+      }
+    }
+  }
+
+  throw lastError;
+}
+
+function extractSvgDataUrl(rawText: string): string | null {
+  const cleaned = rawText
+    .replace(/^```(?:svg|xml|html)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+  const svgMatch = cleaned.match(/<svg[\s\S]*<\/svg>/i);
+  if (!svgMatch) {
+    return null;
+  }
+  const svgBase64 = Buffer.from(svgMatch[0], "utf8").toString("base64");
+  return `data:image/svg+xml;base64,${svgBase64}`;
 }
 
 async function startServer() {
@@ -78,30 +130,25 @@ async function startServer() {
         return;
       }
 
-      const cleanPrompt = prompt.trim().slice(0, 300);
+      const cleanPrompt = prompt.trim().slice(0, 200);
       const styleDescription = STYLE_PROMPTS[style] ?? STYLE_PROMPTS.windows11;
 
-      const svgInstruction = [
-        `Create a crisp, centered folder icon as a clean SVG graphic (viewBox="0 0 256 256", width="256", height="256") representing: "${cleanPrompt}".`,
-        `Visual style: ${styleDescription}.`,
-        "Composition rules: single isolated icon centered with generous margins on all four sides, never cropped at edges.",
-        "Background rules: pure solid uniform flat #FFFFFF white background rect (<rect width=\"256\" height=\"256\" fill=\"#FFFFFF\"/>) as first child, with NO cast floor shadow, NO text labels, NO watermark, and NO external URLs or <image> tags.",
-        "Return ONLY raw <svg ...>...</svg> markup with no markdown code fences and no extra commentary.",
+      const fastSvgInstruction = [
+        `Create a clean, compact, centered folder icon SVG (viewBox="0 0 256 256", width="256", height="256") for: "${cleanPrompt}".`,
+        `Style hint: ${styleDescription}.`,
+        "Keep it fast and compact: use at most 15 simple shapes (<rect>, <circle>, <ellipse>, <polygon>, <path>), clean solid fills, no <defs> filters, no blur, no text labels, no watermarks, and no external URLs or <image> tags.",
+        'First child must be <rect width="256" height="256" fill="#FFFFFF"/>.',
+        "Return ONLY raw <svg>...</svg> markup with no markdown fences and no extra commentary.",
       ].join(" ");
 
-      const ai = getAiClient();
-      const response = await ai.models.generateContent({
-        model: "gemini-3.8-flash",
-        contents: svgInstruction,
-      });
+      const response = await generateContentWithFallback(fastSvgInstruction, [
+        "gemini-3.8-flash",
+        "gemini-4-hydrogen",
+      ]);
 
-      const rawText = (response.text ?? "").trim();
-      const svgMatch = rawText.match(/<svg[\s\S]*<\/svg>/i);
-      if (svgMatch) {
-        const svgBase64 = Buffer.from(svgMatch[0], "utf8").toString("base64");
-        res.json({
-          imageDataUrl: `data:image/svg+xml;base64,${svgBase64}`,
-        });
+      const imageDataUrl = extractSvgDataUrl(response.text ?? "");
+      if (imageDataUrl) {
+        res.json({ imageDataUrl });
         return;
       }
 
@@ -127,10 +174,8 @@ async function startServer() {
         return;
       }
 
-      const ai = getAiClient();
-      const response = await ai.models.generateContent({
-        model: "gemini-3.8-flash",
-        contents: [
+      const response = await generateContentWithFallback(
+        [
           {
             inlineData: {
               data: imageBase64,
@@ -139,21 +184,18 @@ async function startServer() {
           },
           {
             text: [
-              "Look at this image and recreate its main central subject as a clean, centered icon SVG (viewBox=\"0 0 256 256\", width=\"256\", height=\"256\") on a pure solid #FFFFFF white background.",
-              "Ignore the original background, shadows, desk, noise, or watermarks.",
-              "Return ONLY raw <svg ...>...</svg> markup with no markdown code fences and no extra text.",
+              'Recreate the main central subject of this image as a compact, centered icon SVG (viewBox="0 0 256 256", width="256", height="256").',
+              'Start with <rect width="256" height="256" fill="#FFFFFF"/>.',
+              "Use at most 18 clean shapes, ignore background/shadows/noise, and output ONLY raw <svg>...</svg> with no markdown fences.",
             ].join(" "),
           },
         ],
-      });
+        ["gemini-3.8-flash", "gemini-4-hydrogen"]
+      );
 
-      const rawText = (response.text ?? "").trim();
-      const svgMatch = rawText.match(/<svg[\s\S]*<\/svg>/i);
-      if (svgMatch) {
-        const svgBase64 = Buffer.from(svgMatch[0], "utf8").toString("base64");
-        res.json({
-          imageDataUrl: `data:image/svg+xml;base64,${svgBase64}`,
-        });
+      const imageDataUrl = extractSvgDataUrl(response.text ?? "");
+      if (imageDataUrl) {
+        res.json({ imageDataUrl });
         return;
       }
 
@@ -175,11 +217,10 @@ async function startServer() {
         return;
       }
       const targetCount = Math.min(10, Math.max(1, Number(count) || 6));
-      const ai = getAiClient();
-      const response = await ai.models.generateContent({
-        model: "gemini-4-hydrogen",
-        contents: `Generate ${targetCount} distinct, concrete Windows folder icon concepts for the overall theme: "${theme.trim()}". Each item needs a short Ukrainian folder name (1-2 words, e.g. "Музика") and a concise visual description in English or Ukrainian of a recognizable folder emblem object.`,
-        config: {
+      const response = await generateContentWithFallback(
+        `Generate ${targetCount} distinct, concrete Windows folder icon concepts for the overall theme: "${theme.trim()}". Each item needs a short Ukrainian folder name (1-2 words, e.g. "Музика") and a concise visual description in English or Ukrainian of a recognizable folder emblem object.`,
+        ["gemini-4-hydrogen", "gemini-3.8-flash"],
+        {
           thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           responseMimeType: "application/json",
           responseSchema: {
@@ -196,8 +237,8 @@ async function startServer() {
               required: ["name", "prompt"],
             },
           },
-        },
-      });
+        }
+      );
 
       const parsed = JSON.parse(response.text ?? "[]");
       res.json({ items: Array.isArray(parsed) ? parsed.slice(0, 10) : [] });
