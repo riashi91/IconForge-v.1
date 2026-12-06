@@ -81,40 +81,32 @@ async function startServer() {
       const cleanPrompt = prompt.trim().slice(0, 300);
       const styleDescription = STYLE_PROMPTS[style] ?? STYLE_PROMPTS.windows11;
 
-      const engineeredPrompt = [
-        `Create a single centered Windows desktop folder icon representing: "${cleanPrompt}".`,
+      const svgInstruction = [
+        `Create a crisp, centered folder icon as a clean SVG graphic (viewBox="0 0 256 256", width="256", height="256") representing: "${cleanPrompt}".`,
         `Visual style: ${styleDescription}.`,
-        "Composition rules: single isolated icon centered with generous margins on all four sides (never cropped at edges).",
-        "Background rules: pure solid uniform flat #FFFFFF white background only, with NO cast floor shadow, NO gradient backdrop, NO checkerboard grid, NO text labels, NO watermark, and NO extra floating particles.",
-        "Crisp well-defined outer silhouette so the icon separates cleanly from the pure white background.",
+        "Composition rules: single isolated icon centered with generous margins on all four sides, never cropped at edges.",
+        "Background rules: pure solid uniform flat #FFFFFF white background rect (<rect width=\"256\" height=\"256\" fill=\"#FFFFFF\"/>) as first child, with NO cast floor shadow, NO text labels, NO watermark, and NO external URLs or <image> tags.",
+        "Return ONLY raw <svg ...>...</svg> markup with no markdown code fences and no extra commentary.",
       ].join(" ");
 
       const ai = getAiClient();
       const response = await ai.models.generateContent({
-        model: "gemini-3.1-flash-lite-image",
-        contents: {
-          parts: [{ text: engineeredPrompt }],
-        },
-        config: {
-          imageConfig: {
-            aspectRatio: "1:1",
-          },
-        },
+        model: "gemini-3.8-flash",
+        contents: svgInstruction,
       });
 
-      const parts = response.candidates?.[0]?.content?.parts ?? [];
-      for (const part of parts) {
-        if (part.inlineData?.data) {
-          const mime = part.inlineData.mimeType ?? "image/png";
-          res.json({
-            imageDataUrl: `data:${mime};base64,${part.inlineData.data}`,
-          });
-          return;
-        }
+      const rawText = (response.text ?? "").trim();
+      const svgMatch = rawText.match(/<svg[\s\S]*<\/svg>/i);
+      if (svgMatch) {
+        const svgBase64 = Buffer.from(svgMatch[0], "utf8").toString("base64");
+        res.json({
+          imageDataUrl: `data:image/svg+xml;base64,${svgBase64}`,
+        });
+        return;
       }
 
       res.status(502).json({
-        error: "Модель не повернула зображення. Спробуйте уточнити опис іконки.",
+        error: "Модель не повернула коректний SVG. Спробуйте уточнити опис іконки.",
       });
     } catch (err) {
       const formatted = formatApiError(err);
@@ -137,40 +129,37 @@ async function startServer() {
 
       const ai = getAiClient();
       const response = await ai.models.generateContent({
-        model: "gemini-3.1-flash-lite-image",
-        contents: {
-          parts: [
-            {
-              inlineData: {
-                data: imageBase64,
-                mimeType,
-              },
+        model: "gemini-3.8-flash",
+        contents: [
+          {
+            inlineData: {
+              data: imageBase64,
+              mimeType,
             },
-            {
-              text: "Extract and isolate only the main foreground icon or central subject from this image. Completely remove the original background, surface, desk, gradients, dust, and stray noise. Place the cleanly isolated subject centered with slight breathing room on a pure uniform solid #FFFFFF white background with crisp, clean edges and zero drop shadows.",
-            },
-          ],
-        },
-        config: {
-          imageConfig: {
-            aspectRatio: "1:1",
           },
-        },
+          {
+            text: [
+              "Look at this image and recreate its main central subject as a clean, centered icon SVG (viewBox=\"0 0 256 256\", width=\"256\", height=\"256\") on a pure solid #FFFFFF white background.",
+              "Ignore the original background, shadows, desk, noise, or watermarks.",
+              "Return ONLY raw <svg ...>...</svg> markup with no markdown code fences and no extra text.",
+            ].join(" "),
+          },
+        ],
       });
 
-      const parts = response.candidates?.[0]?.content?.parts ?? [];
-      for (const part of parts) {
-        if (part.inlineData?.data) {
-          const mime = part.inlineData.mimeType ?? "image/png";
-          res.json({
-            imageDataUrl: `data:${mime};base64,${part.inlineData.data}`,
-          });
-          return;
-        }
+      const rawText = (response.text ?? "").trim();
+      const svgMatch = rawText.match(/<svg[\s\S]*<\/svg>/i);
+      if (svgMatch) {
+        const svgBase64 = Buffer.from(svgMatch[0], "utf8").toString("base64");
+        res.json({
+          imageDataUrl: `data:image/svg+xml;base64,${svgBase64}`,
+        });
+        return;
       }
 
       res.status(502).json({
-        error: "Не вдалося ізолювати об'єкт на зображенні.",
+        error:
+          "ШІ не зміг перетворити зображення на чистий SVG. Використайте ручне завантаження у Сценарії 2.",
       });
     } catch (err) {
       const formatted = formatApiError(err);
@@ -217,25 +206,3 @@ async function startServer() {
       res.status(formatted.status).json({ error: formatted.message });
     }
   });
-
-  if (process.env.NODE_ENV !== "production") {
-    const { createServer: createViteServer } = await import("vite");
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: "spa",
-    });
-    app.use(vite.middlewares);
-  } else {
-    const distDir = path.resolve(__dirname, "dist");
-    app.use(express.static(distDir));
-    app.get("*", (_req, res) => {
-      res.sendFile(path.join(distDir, "index.html"));
-    });
-  }
-
-  app.listen(PORT, "0.0.0.0", () => {
-    console.log(`IconForge Studio listening on http://localhost:${PORT}`);
-  });
-}
-
-startServer();
